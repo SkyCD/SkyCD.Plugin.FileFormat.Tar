@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using SkyCD.SDK.Capabilities.FileFormats;
-using SkyCD.SDK.Capabilities.Indexing;
+using SkyCD.SDK.Capabilities.Media;
 using SkyCD.Plugin.FileFormat.Tar;
 using Xunit;
 
@@ -17,7 +17,7 @@ public class TarArchiveIndexPluginTests
     {
         Assert.Equal("skycd-tar", new TarArchiveIndexPlugin().SupportedFormat.FormatId);
         Assert.DoesNotContain(typeof(TarArchiveIndexPlugin).GetInterfaces(),
-            type => typeof(IIndexWorkItemProvider).IsAssignableFrom(type));
+            type => typeof(IMetadataGatherer).IsAssignableFrom(type));
     }
 
     [Fact]
