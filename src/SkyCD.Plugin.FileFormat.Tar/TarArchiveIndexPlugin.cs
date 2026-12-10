@@ -1,12 +1,14 @@
-using System;
-using System.Collections.Generic;
-using System.Formats.Tar;
-using System.IO;
-using System.IO.Compression;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
+using SkyCD.SDK.Capabilities.Catalog;
 using SkyCD.SDK.Capabilities.FileFormats;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System;
 
 namespace SkyCD.Plugin.FileFormat.Tar;
 
@@ -14,7 +16,7 @@ namespace SkyCD.Plugin.FileFormat.Tar;
 /// Read-only TAR archive plugin. Lists archive entries as a catalog hierarchy. Archive entries are offered to
 /// metadata providers by the separate <c>SkyCD.Plugin.Metadata.Archives</c> plugin.
 /// </summary>
-public sealed class TarArchiveIndexPlugin : IFileFormatPluginCapability
+public sealed class TarArchiveIndexPlugin : IFileReader
 {
     public FileFormatDescriptor SupportedFormat =>
         new(
@@ -25,126 +27,72 @@ public sealed class TarArchiveIndexPlugin : IFileFormatPluginCapability
             CanRead: true,
             CanWrite: false);
 
-    public Task<FileFormatWriteResult> WriteAsync(FileFormatWriteRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        return Task.FromResult(new FileFormatWriteResult
-        {
-            Success = false,
-            Error = "TAR archive index plugin is read-only."
-        });
-    }
+    public FileReadResult ReadAsync(string sourcePath, CancellationToken cancellationToken = default)
+        => new(ReadRecordsAsync(sourcePath, cancellationToken), ReadOnlyDictionary<string, object?>.Empty);
 
-    public Task<FileFormatReadResult> ReadAsync(FileFormatReadRequest request,
-        CancellationToken cancellationToken = default)
+    private async IAsyncEnumerable<CatalogRecord> ReadRecordsAsync(string sourcePath,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        try
-        {
-            using var tarStream = EnsureTarStream(request.Source);
-            var reader = new TarReader(tarStream, leaveOpen: true);
-            var rows = new List<Dictionary<string, object?>>();
-            var seenDirectories = new HashSet<string>(StringComparer.Ordinal);
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 4096, useAsync: true);
+        var header = new byte[2];
+        var read = await source.ReadAtLeastAsync(header, header.Length, false, cancellationToken);
+        source.Position = 0;
+        var isGzip = read == header.Length && header[0] == 0x1F && header[1] == 0x8B;
+        await using var gzip = isGzip ? new GZipStream(source, CompressionMode.Decompress, leaveOpen: true) : null;
+        await using var reader = new TarReader(gzip ?? (Stream)source, leaveOpen: true);
 
-            while (reader.GetNextEntry(copyData: false) is { } entry)
+        // Sort the index by path without copying entry contents out of the archive stream.
+        var records = new List<CatalogRecord>();
+        var seenDirectories = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.GetNextEntryAsync(copyData: false, cancellationToken) is { } entry)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var normalizedPath = entry.Name.Replace('\\', '/').TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(normalizedPath))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var normalizedPath = (entry.Name ?? string.Empty).Replace('\\', '/').TrimEnd('/');
-                if (string.IsNullOrWhiteSpace(normalizedPath))
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                var parts = normalizedPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-                for (var index = 0; index < parts.Length - 1; index++)
+            var parts = normalizedPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var modified = entry.ModificationTime.UtcDateTime.ToString("O");
+            for (var index = 0; index < parts.Length - 1; index++)
+            {
+                var directoryPath = string.Join("/", parts, 0, index + 1);
+                if (seenDirectories.Add(directoryPath))
                 {
-                    var directoryPath = string.Join("/", parts.Take(index + 1));
-                    if (!seenDirectories.Add(directoryPath))
-                    {
-                        continue;
-                    }
-
-                    rows.Add(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["kind"] = "folder",
-                        ["fullPath"] = directoryPath,
-                        ["name"] = parts[index],
-                        ["sizeBytes"] = "0",
-                        ["modifiedUtc"] = entry.ModificationTime.UtcDateTime.ToString("O")
-                    });
-                }
-
-                var isDirectory = entry.EntryType is TarEntryType.Directory;
-                var leafName = parts[^1];
-                if (isDirectory)
-                {
-                    if (seenDirectories.Add(normalizedPath))
-                    {
-                        rows.Add(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-                        {
-                            ["kind"] = "folder",
-                            ["fullPath"] = normalizedPath,
-                            ["name"] = leafName,
-                            ["sizeBytes"] = "0",
-                            ["modifiedUtc"] = entry.ModificationTime.UtcDateTime.ToString("O")
-                        });
-                    }
-                }
-                else
-                {
-                    rows.Add(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["kind"] = "file",
-                        ["fullPath"] = normalizedPath,
-                        ["name"] = leafName,
-                        ["sizeBytes"] = entry.Length.ToString(),
-                        ["modifiedUtc"] = entry.ModificationTime.UtcDateTime.ToString("O")
-                    });
+                    records.Add(CreateRecord(parts[index], directoryPath, CatalogRecordKind.Folder, 0, modified));
                 }
             }
 
-            var ordered = rows
-                .OrderBy(row => row["fullPath"]?.ToString(), StringComparer.Ordinal)
-                .ThenBy(row => row["kind"]?.ToString(), StringComparer.Ordinal)
-                .ToList();
+            var leafName = parts[^1];
+            if (entry.EntryType == TarEntryType.Directory)
+            {
+                if (seenDirectories.Add(normalizedPath))
+                {
+                    records.Add(CreateRecord(leafName, normalizedPath, CatalogRecordKind.Folder, 0, modified));
+                }
+            }
+            else
+            {
+                records.Add(CreateRecord(leafName, normalizedPath, CatalogRecordKind.File, entry.Length, modified));
+            }
+        }
 
-            return Task.FromResult(new FileFormatReadResult
-            {
-                Success = true,
-                Payload = ordered
-            });
-        }
-        catch (OperationCanceledException)
+        foreach (var record in records.OrderBy(record => record.Path, StringComparer.Ordinal).ThenBy(record => record.Kind))
         {
-            throw;
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return record;
         }
-        catch (Exception exception)
-        {
-            return Task.FromResult(new FileFormatReadResult
-            {
-                Success = false,
-                Error = exception.Message
-            });
-        }
+
     }
 
-    private static Stream EnsureTarStream(Stream source)
-    {
-        if (!source.CanSeek)
+    private static CatalogRecord CreateRecord(string name, string path, CatalogRecordKind kind, long size, string modified) =>
+        new(string.Empty, name, kind)
         {
-            var buffered = new MemoryStream();
-            source.CopyTo(buffered);
-            buffered.Position = 0;
-            return EnsureTarStream(buffered);
-        }
-
-        var originalPosition = source.Position;
-        var header = new byte[2];
-        var read = source.Read(header, 0, 2);
-        source.Position = originalPosition;
-
-        var isGzip = read == 2 && header[0] == 0x1F && header[1] == 0x8B;
-        return isGzip
-            ? new GZipStream(source, CompressionMode.Decompress, leaveOpen: true)
-            : source;
-    }
+            Path = path,
+            Size = size,
+            Properties = new Dictionary<string, object?> { ["modifiedUtc"] = modified }
+        };
 }
