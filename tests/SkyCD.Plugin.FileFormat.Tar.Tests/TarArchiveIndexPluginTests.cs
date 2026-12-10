@@ -1,11 +1,12 @@
 using System;
-using System.Collections.Generic;
+using System.Formats.Tar;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using SkyCD.SDK.Capabilities.Catalog;
 using SkyCD.SDK.Capabilities.FileFormats;
 using SkyCD.SDK.Capabilities.Media;
-using SkyCD.Plugin.FileFormat.Tar;
 using Xunit;
 
 namespace SkyCD.Plugin.FileFormat.Tar.Tests;
@@ -13,68 +14,87 @@ namespace SkyCD.Plugin.FileFormat.Tar.Tests;
 public class TarArchiveIndexPluginTests
 {
     [Fact]
-    public void Capability_IsFileFormatOnly_WithoutIndexWorkItems()
-    {
-        Assert.Equal("skycd-tar", new TarArchiveIndexPlugin().SupportedFormat.FormatId);
-        Assert.DoesNotContain(typeof(TarArchiveIndexPlugin).GetInterfaces(),
-            type => typeof(IMetadataGatherer).IsAssignableFrom(type));
-    }
-
-    [Fact]
     public void OpenFormats_IncludeTarVariants_ButSaveFormatsDoNot()
     {
-        var service = new TarArchiveIndexPlugin();
+        IFileReader reader = new TarArchiveIndexPlugin();
+        var format = reader.SupportedFormat;
 
-        var format = service.SupportedFormat;
+        Assert.Equal("skycd-tar", format.FormatId);
         Assert.True(format.CanRead);
         Assert.False(format.CanWrite);
         Assert.Equal([".tar", ".tar.gz", ".tgz"], format.Extensions);
+        Assert.False(reader is IFileWriter);
+        Assert.False(reader is IMetadataGatherer);
+    }
+
+    [Theory]
+    [InlineData("sample.tar")]
+    [InlineData("sample.tar.gz")]
+    [InlineData("sample.tgz")]
+    public async Task ReadAsync_IndexesTarVariantsWithTimestampAndSize(string fileName)
+    {
+        var fixtures = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Tar");
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Directory.FullName, fileName);
+        var fixture = fileName == "sample.tgz" ? "sample.tar.gz" : fileName;
+        File.Copy(Path.Combine(fixtures, fixture), path);
+
+        var records = await ReadRecordsAsync(path);
+
+        Assert.Equal(["root", "root/deep", "root/deep/įrašas.txt"], records.Select(record => record.Path));
+        Assert.Equal([CatalogRecordKind.Folder, CatalogRecordKind.Folder, CatalogRecordKind.File],
+            records.Select(record => record.Kind));
+        Assert.Equal("įrašas.txt", records[^1].Name);
+        Assert.Equal(5, records[^1].Size);
+        Assert.Equal("2026-05-13T18:51:19.3648512Z", records[^1].Properties["modifiedUtc"]);
     }
 
     [Fact]
-    public async Task WriteAsync_IsBlocked_ForReadOnlyTarFormat()
+    public async Task ReadAsync_DeduplicatesExplicitAndImplicitFoldersAndSortsPaths()
     {
-        var service = new TarArchiveIndexPlugin();
-        await using var stream = new MemoryStream();
-
-        var result = await service.WriteAsync(new FileFormatWriteRequest
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Directory.FullName, "unordered.tar");
+        var firstEntryTime = new DateTimeOffset(2020, 3, 5, 6, 7, 8, TimeSpan.Zero);
+        using (var stream = File.Create(path))
+        using (var writer = new TarWriter(stream))
         {
-            FormatId = "skycd-tar",
-            Target = stream,
-            Payload = new { }
-        });
+            using var contents = new MemoryStream([1, 2, 3]);
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, @"root\deep\z.txt")
+            {
+                DataStream = contents,
+                ModificationTime = firstEntryTime
+            });
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "root/deep/"));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "root/deep/a.txt"));
+        }
 
-        Assert.False(result.Success);
-        Assert.Contains("read-only", result.Error, StringComparison.OrdinalIgnoreCase);
+        var records = await ReadRecordsAsync(path);
+
+        Assert.Equal(["root", "root/deep", "root/deep/a.txt", "root/deep/z.txt"], records.Select(record => record.Path));
+        Assert.Equal("2020-03-05T06:07:08.0000000Z", records[1].Properties["modifiedUtc"]);
+        Assert.Equal(3, records[^1].Size);
     }
 
     [Fact]
-    public async Task ReadAsync_IndexesTarAndGzipTar_WithPathNormalizationAndMetadata()
+    public async Task ReadAsync_ObservesCancellationBeforeOpeningTheSource()
     {
-        var service = new TarArchiveIndexPlugin();
+        var reader = new TarArchiveIndexPlugin();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await reader.ReadAsync("missing.tar", cancellationToken: new CancellationToken(canceled: true)).Records.ToArrayAsync());
+    }
 
-        // Read from physical tar file
-        var tarPath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Tar", "sample.tar");
-        await using var tarFileStream = new FileStream(tarPath, FileMode.Open);
-        var tarResult = await service.ReadAsync(new FileFormatReadRequest
-        {
-            FormatId = "skycd-tar",
-            Source = tarFileStream
-        });
-        Assert.True(tarResult.Success);
-        var tarRows = Assert.IsType<List<Dictionary<string, object?>>>(tarResult.Payload);
-        Assert.Contains(tarRows, row => Equals(row["fullPath"], "root/deep/įrašas.txt"));
+    private static async Task<CatalogRecord[]> ReadRecordsAsync(string path)
+    {
+        var (records, metadata) = new TarArchiveIndexPlugin().ReadAsync(path);
+        var result = await records.ToArrayAsync();
+        Assert.Empty(metadata);
+        return result;
+    }
 
-        // Read from physical tar.gz file
-        var tarGzPath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Tar", "sample.tar.gz");
-        await using var tarGzFileStream = new FileStream(tarGzPath, FileMode.Open);
-        var tarGzResult = await service.ReadAsync(new FileFormatReadRequest
-        {
-            FormatId = "skycd-tar",
-            Source = tarGzFileStream
-        });
-        Assert.True(tarGzResult.Success);
-        var tarGzRows = Assert.IsType<List<Dictionary<string, object?>>>(tarGzResult.Payload);
-        Assert.Contains(tarGzRows, row => Equals(row["kind"], "file") && Equals(row["sizeBytes"], "5"));
+    private sealed class TemporaryDirectory : IDisposable
+    {
+        public DirectoryInfo Directory { get; } = System.IO.Directory.CreateTempSubdirectory("skycd-tar-tests-");
+
+        public void Dispose() => Directory.Delete(recursive: true);
     }
 }
