@@ -1,3 +1,4 @@
+using SkyCD.Plugin.FileFormat.Tar.Exceptions;
 using SkyCD.SDK.Capabilities.Catalog;
 using SkyCD.SDK.Capabilities.FileFormats;
 using System.Collections.Generic;
@@ -8,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System;
 
 namespace SkyCD.Plugin.FileFormat.Tar;
@@ -46,7 +48,7 @@ public sealed class TarArchiveIndexPlugin : IFileReader
         // Sort the index by path without copying entry contents out of the archive stream.
         var records = new List<CatalogRecord>();
         var seenDirectories = new HashSet<string>(StringComparer.Ordinal);
-        while (await reader.GetNextEntryAsync(copyData: false, cancellationToken) is { } entry)
+        while (await ReadNextEntryAsync(reader, cancellationToken) is { } entry)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var normalizedPath = entry.Name.Replace('\\', '/').TrimEnd('/');
@@ -86,6 +88,18 @@ public sealed class TarArchiveIndexPlugin : IFileReader
             yield return record;
         }
 
+    }
+
+    private static async ValueTask<TarEntry?> ReadNextEntryAsync(TarReader reader, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await reader.GetNextEntryAsync(copyData: false, cancellationToken);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
+        {
+            throw new TarInvalidArchiveException(exception);
+        }
     }
 
     private static CatalogRecord CreateRecord(string name, string path, CatalogRecordKind kind, long size, string modified) =>
