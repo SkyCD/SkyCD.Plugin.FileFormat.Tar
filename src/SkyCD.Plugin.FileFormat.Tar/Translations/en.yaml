@@ -1,0 +1,7 @@
+exceptions:
+  sky_cd:
+    plugin:
+      file_format:
+        tar:
+          exceptions:
+            tar_invalid_archive_exception: "The TAR archive is invalid or incomplete."

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using SkyCD.Plugin.FileFormat.Tar.Exceptions;
 using SkyCD.SDK.Capabilities.Catalog;
 using SkyCD.SDK.Capabilities.FileFormats;
 using SkyCD.SDK.Capabilities.Media;
@@ -73,6 +74,26 @@ public class TarArchiveIndexPluginTests
         Assert.Equal(["root", "root/deep", "root/deep/a.txt", "root/deep/z.txt"], records.Select(record => record.Path));
         Assert.Equal("2020-03-05T06:07:08.0000000Z", records[1].Properties["modifiedUtc"]);
         Assert.Equal(3, records[^1].Size);
+    }
+
+    [Fact]
+    public async Task ReadAsync_WrapsCorruptGzipDataAndKeepsTheDecoderFailure()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(path, [0x1f, 0x8b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+            var reader = new TarArchiveIndexPlugin();
+
+            var failure = await Assert.ThrowsAsync<TarInvalidArchiveException>(async () =>
+                await reader.ReadAsync(path).Records.ToArrayAsync());
+
+            Assert.IsType<InvalidDataException>(failure.InnerException);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]
