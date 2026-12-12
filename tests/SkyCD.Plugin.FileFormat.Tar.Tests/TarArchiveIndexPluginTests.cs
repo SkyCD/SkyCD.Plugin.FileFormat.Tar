@@ -45,9 +45,37 @@ public class TarArchiveIndexPluginTests
         Assert.Equal(["root", "root/deep", "root/deep/įrašas.txt"], records.Select(record => record.Path));
         Assert.Equal([CatalogRecordKind.Folder, CatalogRecordKind.Folder, CatalogRecordKind.File],
             records.Select(record => record.Kind));
+        Assert.All(records, record => Assert.False(string.IsNullOrWhiteSpace(record.Id)));
+        Assert.Null(records[0].ParentId);
+        Assert.Equal(records[0].Id, records[1].ParentId);
+        Assert.Equal(records[1].Id, records[2].ParentId);
         Assert.Equal("įrašas.txt", records[^1].Name);
         Assert.Equal(5, records[^1].Size);
         Assert.Equal("2026-05-13T18:51:19.3648512Z", records[^1].Properties["modifiedUtc"]);
+    }
+
+    [Fact]
+    public async Task ReadAsync_ProducesIndependentCaseDistinctRoots()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Directory.FullName, "roots.tar");
+        using (var stream = File.Create(path))
+        using (var writer = new TarWriter(stream))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "./Library/x.txt"));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "LIbrary/x.txt"));
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "top.txt"));
+        }
+
+        var records = await ReadRecordsAsync(path);
+        var first = Assert.Single(records, record => record.Name == "Library");
+        var second = Assert.Single(records, record => record.Name == "LIbrary");
+        Assert.Null(first.ParentId);
+        Assert.Null(second.ParentId);
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Equal(first.Id, Assert.Single(records, record => record.Path == "Library/x.txt").ParentId);
+        Assert.Equal(second.Id, Assert.Single(records, record => record.Path == "LIbrary/x.txt").ParentId);
+        Assert.Null(Assert.Single(records, record => record.Name == "top.txt").ParentId);
     }
 
     [Fact]

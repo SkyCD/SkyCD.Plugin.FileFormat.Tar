@@ -7,7 +7,9 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System;
@@ -57,7 +59,14 @@ public sealed class TarArchiveIndexPlugin : IFileReader
                 continue;
             }
 
-            var parts = normalizedPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var parts = normalizedPath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+                .Where(part => part != ".").ToArray();
+            if (parts.Length == 0)
+            {
+                continue;
+            }
+
+            normalizedPath = string.Join('/', parts);
             var modified = entry.ModificationTime.UtcDateTime.ToString("O");
             for (var index = 0; index < parts.Length - 1; index++)
             {
@@ -103,10 +112,15 @@ public sealed class TarArchiveIndexPlugin : IFileReader
     }
 
     private static CatalogRecord CreateRecord(string name, string path, CatalogRecordKind kind, long size, string modified) =>
-        new(string.Empty, name, kind)
+        new(CreateId(path), name, kind)
         {
+            ParentId = path.LastIndexOf('/') is var separator && separator >= 0
+                ? CreateId(path[..separator]) : null,
             Path = path,
             Size = size,
             Properties = new Dictionary<string, object?> { ["modifiedUtc"] = modified }
         };
+
+    private static string CreateId(string path) =>
+        "tar:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)));
 }
