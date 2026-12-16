@@ -87,4 +87,4 @@ own.
   The tests use the small archives bundled under `tests/.../Fixtures/Tar` and write their own
   synthetic ones, so running them needs no TAR tool installed.
 
-Licensed under [MIT](LICENSE). The package bundles no third-party code, artwork or native libraries.
+The package bundles no third-party code, artwork or native libraries.
