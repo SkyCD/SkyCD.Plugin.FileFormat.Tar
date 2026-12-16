@@ -10,7 +10,7 @@ This plugin lets SkyCD open a TAR archive and show what is inside it as an ordin
 file is one file that bundles many folders and files together, a format common for software
 releases and backups, and the `.tar.gz` and `.tgz` versions are the same bundle compressed. With
 the plugin installed you can browse the archive's folders, search its entries by name, and check
-each entry's size and modification time without unpacking anything first. Reading is read-only:
+each entry's size and modification time without unpacking anything first. Importing is read-only:
 SkyCD never changes the archive and cannot write this format.
 
 ## Installation
