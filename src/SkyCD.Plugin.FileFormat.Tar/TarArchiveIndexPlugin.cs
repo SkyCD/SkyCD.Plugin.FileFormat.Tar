@@ -118,7 +118,7 @@ public sealed class TarArchiveIndexPlugin : IFileReader
                 ? CreateId(path[..separator]) : null,
             Path = path,
             Size = size,
-            Properties = new Dictionary<string, object?> { ["modifiedUtc"] = modified }
+            Properties = new SkyCD.SDK.Properties.PropertiesCollection { ["modifiedUtc"] = modified }
         };
 
     private static string CreateId(string path) =>
