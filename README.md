@@ -47,7 +47,7 @@ own.
   listing compressed with [gzip](https://www.gnu.org/software/gzip/).
 - **Folders and files**: every folder the archive names becomes a folder, every file becomes a file
   entry, and a stored path such as `root/deep/notes.txt` appears as three levels you can step
-  through. Paths written with backslashes are read as folder separators too, and a leading `./` is
+  through. Paths written with backslashes are read as folder separators too, and a leading ./ is
   ignored.
 - **Folders that only appear inside a file's path** get their own entry, and a folder the archive
   names more than once appears once.
