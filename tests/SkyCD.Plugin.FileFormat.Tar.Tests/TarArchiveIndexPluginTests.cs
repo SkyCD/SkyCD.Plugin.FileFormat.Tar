@@ -1,4 +1,5 @@
 using System;
+using SkyCD.SDK.Models;
 using System.Formats.Tar;
 using System.IO;
 using System.Linq;
@@ -8,6 +9,7 @@ using SkyCD.Plugin.FileFormat.Tar.Exceptions;
 using SkyCD.SDK.Capabilities.Catalog;
 using SkyCD.SDK.Capabilities.FileFormats;
 using SkyCD.SDK.Capabilities.Media;
+using SkyCD.Testing;
 using Xunit;
 
 namespace SkyCD.Plugin.FileFormat.Tar.Tests;
@@ -43,7 +45,7 @@ public class TarArchiveIndexPluginTests
         var records = await ReadRecordsAsync(path);
 
         Assert.Equal(["root", "root/deep", "root/deep/įrašas.txt"], records.Select(record => record.Path));
-        Assert.Equal([CatalogRecordKind.Folder, CatalogRecordKind.Folder, CatalogRecordKind.File],
+        Assert.Equal([CatalogItemKind.Folder, CatalogItemKind.Folder, CatalogItemKind.File],
             records.Select(record => record.Kind));
         Assert.All(records, record => Assert.False(string.IsNullOrWhiteSpace(record.Id)));
         Assert.Null(records[0].ParentId);
@@ -113,8 +115,9 @@ public class TarArchiveIndexPluginTests
             await File.WriteAllBytesAsync(path, [0x1f, 0x8b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
             var reader = new TarArchiveIndexPlugin();
 
-            var failure = await Assert.ThrowsAsync<TarInvalidArchiveException>(async () =>
-                await reader.ReadAsync(path).Records.ToArrayAsync());
+            using var catalog = new InMemoryCatalogRepository();
+            var failure = await Assert.ThrowsAsync<TarInvalidArchiveException>(() =>
+                reader.ReadAsync(path, catalog));
 
             Assert.IsType<InvalidDataException>(failure.InnerException);
         }
@@ -128,16 +131,17 @@ public class TarArchiveIndexPluginTests
     public async Task ReadAsync_ObservesCancellationBeforeOpeningTheSource()
     {
         var reader = new TarArchiveIndexPlugin();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await reader.ReadAsync("missing.tar", cancellationToken: new CancellationToken(canceled: true)).Records.ToArrayAsync());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            reader.ReadAsync("missing.tar", new InMemoryCatalogRepository(),
+                cancellationToken: new CancellationToken(canceled: true)));
     }
 
-    private static async Task<CatalogRecord[]> ReadRecordsAsync(string path)
+    private static async Task<CatalogItem[]> ReadRecordsAsync(string path)
     {
-        var (records, metadata) = new TarArchiveIndexPlugin().ReadAsync(path);
-        var result = await records.ToArrayAsync();
-        Assert.Empty(metadata);
-        return result;
+        using var catalog = new InMemoryCatalogRepository();
+        await new TarArchiveIndexPlugin().ReadAsync(path, catalog);
+        Assert.Empty(catalog.Properties);
+        return catalog.Items.ToArray();
     }
 
     private sealed class TemporaryDirectory : IDisposable
