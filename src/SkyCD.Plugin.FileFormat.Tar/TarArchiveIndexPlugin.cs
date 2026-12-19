@@ -1,4 +1,5 @@
 using SkyCD.Plugin.FileFormat.Tar.Exceptions;
+using SkyCD.SDK.Models;
 using SkyCD.SDK.Capabilities.Catalog;
 using SkyCD.SDK.Capabilities.FileFormats;
 using System.Collections.Generic;
@@ -31,10 +32,12 @@ public sealed class TarArchiveIndexPlugin : IFileReader
             CanRead: true,
             CanWrite: false);
 
-    public FileReadResult ReadAsync(string sourcePath, CancellationToken cancellationToken = default)
-        => new(ReadRecordsAsync(sourcePath, cancellationToken), ReadOnlyDictionary<string, object?>.Empty);
+    public async Task ReadAsync(string sourcePath, ICatalog catalog, CancellationToken cancellationToken = default)
+    {
+        await catalog.Items.ReplaceAsync(ReadRecordsAsync(sourcePath, cancellationToken), cancellationToken);
+    }
 
-    private async IAsyncEnumerable<CatalogRecord> ReadRecordsAsync(string sourcePath,
+    private async IAsyncEnumerable<CatalogItem> ReadRecordsAsync(string sourcePath,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -48,7 +51,7 @@ public sealed class TarArchiveIndexPlugin : IFileReader
         await using var reader = new TarReader(gzip ?? (Stream)source, leaveOpen: true);
 
         // Sort the index by path without copying entry contents out of the archive stream.
-        var records = new List<CatalogRecord>();
+        var records = new List<CatalogItem>();
         var seenDirectories = new HashSet<string>(StringComparer.Ordinal);
         while (await ReadNextEntryAsync(reader, cancellationToken) is { } entry)
         {
@@ -73,7 +76,7 @@ public sealed class TarArchiveIndexPlugin : IFileReader
                 var directoryPath = string.Join("/", parts, 0, index + 1);
                 if (seenDirectories.Add(directoryPath))
                 {
-                    records.Add(CreateRecord(parts[index], directoryPath, CatalogRecordKind.Folder, 0, modified));
+                    records.Add(CreateRecord(parts[index], directoryPath, CatalogItemKind.Folder, 0, modified));
                 }
             }
 
@@ -82,12 +85,12 @@ public sealed class TarArchiveIndexPlugin : IFileReader
             {
                 if (seenDirectories.Add(normalizedPath))
                 {
-                    records.Add(CreateRecord(leafName, normalizedPath, CatalogRecordKind.Folder, 0, modified));
+                    records.Add(CreateRecord(leafName, normalizedPath, CatalogItemKind.Folder, 0, modified));
                 }
             }
             else
             {
-                records.Add(CreateRecord(leafName, normalizedPath, CatalogRecordKind.File, entry.Length, modified));
+                records.Add(CreateRecord(leafName, normalizedPath, CatalogItemKind.File, entry.Length, modified));
             }
         }
 
@@ -111,7 +114,7 @@ public sealed class TarArchiveIndexPlugin : IFileReader
         }
     }
 
-    private static CatalogRecord CreateRecord(string name, string path, CatalogRecordKind kind, long size, string modified) =>
+    private static CatalogItem CreateRecord(string name, string path, CatalogItemKind kind, long size, string modified) =>
         new(CreateId(path), name, kind)
         {
             ParentId = path.LastIndexOf('/') is var separator && separator >= 0
