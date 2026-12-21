@@ -1,14 +1,15 @@
 using System;
-using SkyCD.SDK.Models;
+using SkyCD.SDK.Database.Catalog.Items;
 using System.Formats.Tar;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using SkyCD.Plugin.FileFormat.Tar.Exceptions;
-using SkyCD.SDK.Capabilities.Catalog;
-using SkyCD.SDK.Capabilities.FileFormats;
-using SkyCD.SDK.Capabilities.Media;
+
+using SkyCD.SDK.FileFormats.Reading;
+using SkyCD.SDK.FileFormats.Writing;
+using SkyCD.SDK.Scanning.Metadata.Gathering;
 using SkyCD.Testing;
 using Xunit;
 
@@ -19,15 +20,15 @@ public class TarArchiveIndexPluginTests
     [Fact]
     public void OpenFormats_IncludeTarVariants_ButSaveFormatsDoNot()
     {
-        IFileReader reader = new TarArchiveIndexPlugin();
+        IFileReaderCapability reader = new TarArchiveIndexPlugin();
         var format = reader.SupportedFormat;
 
         Assert.Equal("skycd-tar", format.FormatId);
         Assert.True(format.CanRead);
         Assert.False(format.CanWrite);
         Assert.Equal([".tar", ".tar.gz", ".tgz"], format.Extensions);
-        Assert.False(reader is IFileWriter);
-        Assert.False(reader is IMetadataGatherer);
+        Assert.False(reader is IFileWriterCapability);
+        Assert.False(reader is IMetadataGathererCapability);
     }
 
     [Theory]

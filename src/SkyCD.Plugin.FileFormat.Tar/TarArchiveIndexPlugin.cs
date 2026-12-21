@@ -1,7 +1,9 @@
 using SkyCD.Plugin.FileFormat.Tar.Exceptions;
-using SkyCD.SDK.Models;
-using SkyCD.SDK.Capabilities.Catalog;
-using SkyCD.SDK.Capabilities.FileFormats;
+using SkyCD.SDK.Database.Catalog;
+using SkyCD.SDK.Database.Catalog.Items;
+
+using SkyCD.SDK.FileFormats;
+using SkyCD.SDK.FileFormats.Reading;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Formats.Tar;
@@ -21,7 +23,7 @@ namespace SkyCD.Plugin.FileFormat.Tar;
 /// Read-only TAR archive plugin. Lists archive entries as a catalog hierarchy. Archive entries are offered to
 /// metadata providers by the separate <c>SkyCD.Plugin.Metadata.Archives</c> plugin.
 /// </summary>
-public sealed class TarArchiveIndexPlugin : IFileReader
+public sealed class TarArchiveIndexPlugin : IFileReaderCapability
 {
     public FileFormatDescriptor SupportedFormat =>
         new(
@@ -121,7 +123,7 @@ public sealed class TarArchiveIndexPlugin : IFileReader
                 ? CreateId(path[..separator]) : null,
             Path = path,
             Size = size,
-            Properties = new SkyCD.SDK.Properties.PropertiesCollection { ["modifiedUtc"] = modified }
+            Properties = new SkyCD.SDK.Database.Catalog.Properties.PropertiesCollection { ["modifiedUtc"] = modified }
         };
 
     private static string CreateId(string path) =>
